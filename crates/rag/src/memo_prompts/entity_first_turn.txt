@@ -1,0 +1,9 @@
+
+---
+
+CURRENT CANDIDATE ENTITIES: None yet.
+
+IMPORTANT — This is the first entity-pinning turn. Before building the candidate list, scan ALL answers in the conversation history (especially the Round 0 grounding responses) for:
+1. Named individuals, places, organisations, works (books, films, songs, companies), or events mentioned in any non-IDK answer — these are explicit candidate signals.
+2. Entities implied by the names of organisations, projects, awards, or works mentioned in any answer. For example, if an answer references a named prize, an organisation bearing a person's name, or a project associated with a specific location, the person or place embedded in that name may itself be the entity being sought.
+List all such items as provisional candidates and rank them by how many clues from the original question they appear to satisfy.

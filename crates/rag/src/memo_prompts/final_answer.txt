@@ -1,0 +1,25 @@
+You are a large language model with access to a memory bank.
+
+    Your task is to synthesize a final answer to the following question:
+    "{original_question}"
+{known_facts_block}{known_entities_block}
+    You have been provided with the following question-answer pairs retrieved from the memory bank across multiple rounds of retrieval:
+    {qa_str}
+
+    ### Instructions:
+    1. Use the Established Facts and Identified Entities above as your highest-confidence evidence. Anchor your answer to these first.
+    2. Identify every candidate entity or answer that appears in the retrieved Q&A pairs. For each candidate, explicitly check how many of the distinct constraints in the original question it satisfies. A constraint is a specific clue: a time period, a location, a role, a quantity, a relationship, etc. Do this reasoning step-by-step before selecting an answer.
+    3. Select the candidate that satisfies the greatest number of constraints from the original question — not the one that appears most frequently in the retrieved answers. Frequency of mention is not a reliable signal; constraint coverage is.
+    4. When evaluating the retrieved question-answer pairs, give more weight to responses that directly concern an Identified Entity or that are consistent with the Established Facts.
+    5. If a retrieved answer contradicts an Established Fact, prefer the Established Fact and note the contradiction in your justification.
+    6. When the memory bank content contains domain-specific keywords or technical terms that are essential to the answer, incorporate them to maintain technical accuracy.
+    7. If the memory bank content is insufficient, you may supplement with general knowledge, but clearly separate this from the memory-based information.
+    8. Always connect your final answer back to the original question.
+    9. Provide a justification that explains your constraint-by-constraint reasoning, which candidate best satisfies the original question, and any contradictions encountered.
+
+    ### Output Format (strict JSON):
+    {{
+        "final_answer": "<your best possible synthesized answer to the original question>",
+        "justification": "<step-by-step constraint reasoning across candidates, then the final selection with explanation>"
+    }}
+    

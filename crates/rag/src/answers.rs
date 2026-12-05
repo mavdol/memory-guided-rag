@@ -57,6 +57,13 @@ pub struct Latency {
     pub rerank: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm: Option<u64>,
+    /// Calls to a memory model (MeMo), wall time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u64>,
+    /// The extra call that extracts a short answer for EM/F1 from a long one: part of the
+    /// measurement, not of the system, so subtract it when comparing latencies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extract: Option<u64>,
     pub total: u64,
 }
 
@@ -65,13 +72,26 @@ pub struct Record {
     pub qid: String,
     pub config: String,
     /// Short answer, scored by EM/F1 and the judge. Empty when the system abstains.
+    /// Systems that answer in sentences (MeMo) keep their own answer here, judged as is,
+    /// and put an extracted short answer in `short_answer`.
     pub answer: String,
+    /// Short answer extracted from a sentence-style `answer`, used for EM/F1 only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short_answer: Option<String>,
     pub abstained: bool,
     pub fallback: bool,
     pub latency_ms: Latency,
+    /// Executive calls and tokens.
     pub llm_calls: u32,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Memory model calls and tokens (MeMo, memory-guided RAG).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_calls: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_output_tokens: Option<u64>,
     /// Longer text accompanying the answer (reasoning, why it abstained); never scored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explanation: Option<String>,
@@ -90,12 +110,17 @@ pub struct Record {
     pub retrieved: Option<Vec<String>>,
     /// Raw model output, kept for auditing the answer extraction.
     pub raw_output: String,
+    /// Full trace of a multi-step protocol (every call and reply), written to
+    /// `traces.jsonl` next to the answers rather than into them.
+    #[serde(skip)]
+    pub trace: Option<Value>,
 }
 
 pub struct AnswerFile {
     path: PathBuf,
     done: HashSet<String>,
     out: BufWriter<File>,
+    traces: Option<BufWriter<File>>,
 }
 
 impl AnswerFile {
@@ -116,7 +141,12 @@ impl AnswerFile {
             }
         }
         let out = BufWriter::new(OpenOptions::new().create(true).append(true).open(&path)?);
-        Ok(Self { path, done, out })
+        Ok(Self {
+            path,
+            done,
+            out,
+            traces: None,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -141,6 +171,23 @@ impl AnswerFile {
         );
         if !self.done.insert(rec.qid.clone()) {
             anyhow::bail!("{} answered twice", rec.qid);
+        }
+        // The trace goes first: every recorded answer has one. A crash between the two
+        // writes leaves a trace without an answer; the re-run appends a newer one (readers
+        // keep the last trace per qid).
+        if let Some(trace) = &rec.trace {
+            if self.traces.is_none() {
+                let path = self.path.with_file_name("traces.jsonl");
+                let f = OpenOptions::new().create(true).append(true).open(path)?;
+                self.traces = Some(BufWriter::new(f));
+            }
+            let w = self.traces.as_mut().expect("opened above");
+            serde_json::to_writer(
+                &mut *w,
+                &serde_json::json!({"qid": rec.qid, "trace": trace}),
+            )?;
+            w.write_all(b"\n")?;
+            w.flush()?;
         }
         serde_json::to_writer(&mut self.out, rec)?;
         self.out.write_all(b"\n")?;

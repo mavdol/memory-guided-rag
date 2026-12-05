@@ -305,6 +305,7 @@ pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
             rerank: ms(t.rerank),
             llm: ms(t.llm),
             total: t0.elapsed().as_millis() as u64,
+            ..Default::default()
         },
         llm_calls: calls,
         input_tokens: tokens_in,
@@ -315,6 +316,7 @@ pub(crate) async fn answer_one(cx: &Ctx<'_>, q: &Question) -> Result<Record> {
         queries: Some(queries),
         retrieved: Some(passages.into_iter().map(|h| h.id).collect()),
         raw_output: raw,
+        ..Default::default()
     })
 }
 

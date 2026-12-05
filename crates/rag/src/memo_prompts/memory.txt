@@ -1,0 +1,10 @@
+Answer this question: {relf_qn}
+
+    IMPORTANT: Only provide an answer if you are highly confident. If you have any doubt, it's better to say "I don't know" than to guess incorrectly.
+
+    Return Strict JSON:
+    {{
+        "answer": "<your answer or 'I don't know'>",
+        "reasoning": "<your thought process>"
+    }}
+    

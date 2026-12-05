@@ -1,4 +1,5 @@
-//! Client for the executive LLM: any OpenAI-compatible chat endpoint (DeepSeek's API here).
+//! Client for chat models behind an OpenAI-compatible endpoint: the executive (DeepSeek's
+//! API here) and MeMo's memory (a local llama.cpp server).
 
 use std::time::Duration;
 
@@ -86,6 +87,41 @@ impl Chat {
         &self.model
     }
 
+    /// MeMo's memory model, served by llama.cpp: `{prefix}_BASE_URL` and `{prefix}_MODEL`
+    /// (e.g. MEMO_OFFICIAL). Local server: no API key, no reasoning setting.
+    pub fn memory_from_env(prefix: &str) -> Result<Self> {
+        let var = |k: String| {
+            std::env::var(&k).with_context(|| format!("{k} not set (see .env.example)"))
+        };
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(240))
+                .build()?,
+            base_url: var(format!("{prefix}_BASE_URL"))?
+                .trim_end_matches('/')
+                .to_owned(),
+            api_key: String::new(),
+            model: var(format!("{prefix}_MODEL"))?,
+            thinking: None,
+        })
+    }
+
+    /// The model file a llama.cpp server is running (from its `/props`), to record which
+    /// conversion answered.
+    pub async fn server_file(&self) -> Result<String> {
+        let root = self.base_url.trim_end_matches("/v1");
+        let props: Value = self
+            .http
+            .get(format!("{root}/props"))
+            .send()
+            .await
+            .with_context(|| format!("cannot reach {root}: is the server running?"))?
+            .json()
+            .await?;
+        let path = props["model_path"].as_str().unwrap_or("unknown");
+        Ok(path.rsplit('/').next().unwrap_or(path).to_owned())
+    }
+
     /// The reasoning setting sent with every request (recorded with each run).
     pub fn thinking(&self) -> &str {
         self.thinking.as_deref().unwrap_or("provider default")
@@ -99,7 +135,21 @@ impl Chat {
         temperature: f64,
         max_tokens: u32,
     ) -> Result<Reply> {
-        self.request(messages, temperature, max_tokens, false).await
+        self.request(messages, temperature, max_tokens, false, &Value::Null)
+            .await
+    }
+
+    /// Same, with extra sampling parameters merged into the request (`top_p`, and llama.cpp's
+    /// `top_k`, `repeat_penalty`…).
+    pub async fn complete_with(
+        &self,
+        messages: &[Value],
+        temperature: f64,
+        max_tokens: u32,
+        extra: &Value,
+    ) -> Result<Reply> {
+        self.request(messages, temperature, max_tokens, false, extra)
+            .await
     }
 
     /// Same, constrained to return a JSON object (OpenAI-style `response_format`; the
@@ -110,7 +160,8 @@ impl Chat {
         temperature: f64,
         max_tokens: u32,
     ) -> Result<Reply> {
-        self.request(messages, temperature, max_tokens, true).await
+        self.request(messages, temperature, max_tokens, true, &Value::Null)
+            .await
     }
 
     async fn request(
@@ -119,6 +170,7 @@ impl Chat {
         temperature: f64,
         max_tokens: u32,
         json_mode: bool,
+        extra: &Value,
     ) -> Result<Reply> {
         let mut body = json!({
             "model": self.model,
@@ -135,19 +187,23 @@ impl Chat {
         if json_mode {
             body["response_format"] = json!({"type": "json_object"});
         }
+        if let Some(extra) = extra.as_object() {
+            for (k, v) in extra {
+                body[k] = v.clone();
+            }
+        }
         let mut last_err = String::new();
         for attempt in 0..MAX_ATTEMPTS {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(2u64.pow(attempt).min(60))).await;
             }
-            let resp = match self
+            let mut req = self
                 .http
-                .post(format!("{}/chat/completions", self.base_url))
-                .bearer_auth(&self.api_key)
-                .json(&body)
-                .send()
-                .await
-            {
+                .post(format!("{}/chat/completions", self.base_url));
+            if !self.api_key.is_empty() {
+                req = req.bearer_auth(&self.api_key);
+            }
+            let resp = match req.json(&body).send().await {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = e.to_string();
@@ -174,10 +230,13 @@ impl Chat {
             }
             last_err = format!("{status} {}", resp.text().await.unwrap_or_default());
             if status.as_u16() != 429 && !status.is_server_error() {
-                bail!("executive: {last_err}");
+                bail!("{}: {last_err}", self.model);
             }
         }
-        bail!("executive failed after {MAX_ATTEMPTS} attempts: {last_err}")
+        bail!(
+            "{} failed after {MAX_ATTEMPTS} attempts: {last_err}",
+            self.model
+        )
     }
 }
 

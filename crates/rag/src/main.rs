@@ -4,6 +4,7 @@
 //!     cargo run --release -p rag -- recall       # recall of supporting paragraphs in the top-k
 //!     cargo run --release -p rag -- simple       # simple RAG as in the MeMo paper → results/<config>/
 //!     cargo run --release -p rag -- tuned        # tuned RAG (rerank, multi-turn, citations) → results/<config>/
+//!     cargo run --release -p rag -- memo         # MeMo's protocol with its memory model → results/<config>/
 //!     cargo run --release -p rag -- latency results/<config>…   # latency, one question at a time
 //!
 //! `--dataset narrativeqa` (any command but recall and latency): NarrativeQA instead of
@@ -13,7 +14,7 @@
 //!
 //! Configuration comes from `.env` (see .env.example): DATABASE_URL, EMBEDDING_BASE_URL,
 //! EMBEDDING_MODEL, EMBEDDING_QUERY_INSTRUCTION, RERANKER_*, EXECUTIVE_* and SUBSET_SIZE,
-//! RESULTS_DIR.
+//! RESULTS_DIR, MEMO_OFFICIAL_* and MEMO_* (MeMo's budgets).
 
 mod answers;
 mod chat;
@@ -21,6 +22,7 @@ mod dataset;
 mod embed;
 mod index;
 mod latency;
+mod memo;
 mod recall;
 mod rerank;
 mod retrieve;
@@ -116,6 +118,25 @@ enum Command {
         #[arg(long, value_enum, default_value = "memory")]
         index: retrieve::Index,
     },
+    /// MeMo: the executive questions MeMo's memory model through their 3-stage protocol.
+    Memo {
+        /// faithful (their prompts) or sources-only (no general knowledge in the final answer).
+        #[arg(long, value_enum)]
+        variant: memo::Variant,
+        /// Name of the results folder; default `memo-<variant>`.
+        #[arg(long)]
+        config: Option<String>,
+        /// Number of the 1,000 questions; default SUBSET_SIZE, else 1000.
+        #[arg(long)]
+        n: Option<usize>,
+        /// Questions in flight at once.
+        #[arg(long, default_value_t = 8)]
+        concurrency: usize,
+        /// Trial runs: answer only the first N questions (answerable first). Only into a
+        /// `scratch-*` folder, so a partial run never mixes with a real one.
+        #[arg(long)]
+        questions: Option<usize>,
+    },
     /// Latency: configurations answer a sample of questions one at a time, interleaved
     /// (see latency.rs). Each is rebuilt from its accuracy run's settings.json.
     Latency {
@@ -143,6 +164,15 @@ fn subset_size(n: Option<usize>) -> usize {
     })
 }
 
+/// The dataset's retrieval store, for the commands that search (MeMo's protocol does not).
+async fn connect(dataset: dataset::Dataset) -> Result<sqlx::PgPool> {
+    PgPoolOptions::new()
+        .max_connections(8)
+        .connect(&env(&dataset.env_var("DATABASE_URL"))?)
+        .await
+        .context("cannot reach Postgres: is it running? (scripts/db.sh up)")
+}
+
 fn env(key: &str) -> Result<String> {
     std::env::var(key).with_context(|| format!("{key} not set (see .env.example)"))
 }
@@ -161,14 +191,10 @@ async fn main() -> Result<()> {
     let results_dir = dataset.results_dir(&PathBuf::from(
         std::env::var("RESULTS_DIR").unwrap_or_else(|_| "results".into()),
     ));
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .connect(&env(&dataset.env_var("DATABASE_URL"))?)
-        .await
-        .context("cannot reach Postgres: is it running? (scripts/db.sh up)")?;
 
     match cli.command {
         Command::Index { reembed } => {
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = env(&dataset.env_var("EMBEDDING_QUERY_INSTRUCTION"))?;
             index::run(
@@ -193,6 +219,7 @@ async fn main() -> Result<()> {
                 dataset == dataset::Dataset::Musique,
                 "recall needs gold supporting passages: MuSiQue only"
             );
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = index::query_setup(
                 &pool,
@@ -228,6 +255,7 @@ async fn main() -> Result<()> {
             n,
             concurrency,
         } => {
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = index::query_setup(
                 &pool,
@@ -267,6 +295,7 @@ async fn main() -> Result<()> {
             prompt,
             index,
         } => {
+            let pool = connect(dataset).await?;
             // The tuned RAG embeds and shows passages as "title\ntext"; the paper indexes are
             // text-only embeddings (and `paper` has duplicates).
             anyhow::ensure!(
@@ -315,6 +344,53 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        Command::Memo {
+            variant,
+            config,
+            n,
+            concurrency,
+            questions: limit,
+        } => {
+            let budget = |key: &str, default: usize| -> Result<usize> {
+                match std::env::var(key) {
+                    Ok(v) => v.parse().with_context(|| format!("{key}={v:?}")),
+                    Err(_) => Ok(default),
+                }
+            };
+            // MeMo on NarrativeQA needs MeMo's NarrativeQA memory, not served yet.
+            anyhow::ensure!(
+                dataset == dataset::Dataset::Musique,
+                "memo runs on MuSiQue only for now"
+            );
+            let executive = chat::Chat::from_env()?;
+            let memory = chat::Chat::memory_from_env("MEMO_OFFICIAL")?;
+            let (mut questions, n) = answers::expected(&data_dir, dataset, subset_size(n))?;
+            let config = config.unwrap_or_else(|| format!("memo-{}", variant.name()));
+            if let Some(k) = limit {
+                anyhow::ensure!(
+                    config.starts_with("scratch-"),
+                    "--questions is for trials: use a scratch-* --config"
+                );
+                questions.truncate(k);
+            }
+            memo::run(
+                &executive,
+                &memory,
+                &questions,
+                n,
+                memo::Options {
+                    config: &config,
+                    variant,
+                    // MeMo's defaults (their eval script and paper, appendix J.1): 7 / 8 / 3.
+                    max_entity_turns: budget("MEMO_MAX_ENTITY_TURNS", 7)?,
+                    max_answer_turns: budget("MEMO_MAX_ANSWER_TURNS", 8)?,
+                    dead_end_threshold: budget("MEMO_DEAD_END_THRESHOLD", 3)?,
+                    concurrency,
+                    results_dir: &results_dir,
+                },
+            )
+            .await
+        }
         Command::Latency {
             folders,
             n,
@@ -325,6 +401,7 @@ async fn main() -> Result<()> {
                 dataset == dataset::Dataset::Musique,
                 "latency is measured on MuSiQue only"
             );
+            let pool = connect(dataset).await?;
             let embedder = embed::Embedder::from_env()?;
             let instruction = index::query_setup(
                 &pool,

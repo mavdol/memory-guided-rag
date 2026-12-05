@@ -118,7 +118,9 @@ class Config:
         self.pending = sum(r["outcome"] == "pending" for r in self.rows.values())
         self.em, self.f1 = {}, {}
         for q in expected:
-            a = (by_answer.get(q) or {}).get("answer") or ""
+            rec = by_answer.get(q) or {}
+            # Sentence-style answers (MeMo) carry an extracted short answer for EM / F1.
+            a = (rec["short_answer"] if "short_answer" in rec else rec.get("answer")) or ""
             em, f1 = answer_scores(a, gold[q]["refs"]) if a else (0, 0.0)
             self.em[q], self.f1[q] = em, f1
         # Support only for configurations that cite, on datasets with gold passages; a

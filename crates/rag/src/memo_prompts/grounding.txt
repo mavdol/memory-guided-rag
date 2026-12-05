@@ -1,0 +1,124 @@
+You are given a question containing clues that point to a specific entity or event. Break down these clues into open-ended, candidate-seeking questions for entity identification.
+
+    Question: {question}
+
+    STEP 1 — CLUE EXTRACTION:
+    List every distinct, atomic clue in the question. Each clue must express exactly one constraint. Rules:
+    - Split clues containing two independent facts into separate clues
+    - Never skip clues, especially specific or unusual ones
+    - Never fabricate or infer details not explicitly stated in the question
+    - Never assume timing, ordinals, or causality unless explicitly stated
+    - Do not include the final question being asked as a clue
+    - Bundling errors to avoid — do not combine:
+    - Two events at different points in time
+    - An action with its consequence
+    - A personal attribute with an unrelated action or event
+    - If unsure, ask: "Could these facts appear in different sentences in a biography?" If yes, split them
+
+    STEP 1B — CLUE TYPE CLASSIFICATION:
+    For each clue from Step 1, classify it as one of:
+    - (A) entity-narrowing: a fact used to identify who or what the question is about. These clues constrain the search space and narrow it to specific candidates.
+    - (B) answer-carrying: a fact that, if retrieved directly, would yield the final answer to the original question. These are clues that ARE the answer (e.g., "what grade was X in", "what award did X win", "what was X's role").
+
+    Most clues will be type (A). A clue is type (B) only if asking it directly would expose the exact final answer the original question seeks — not just another identifying attribute.
+
+    STEP 2 — CLUE ASSESSMENT:
+    Rate each clue's narrowing power independently:
+    - HIGH: Specific or unusual clues (unique naming conventions, rare personal events,
+    precise numerical details). Never omit these
+    - LOW: Generic clues describing large populations (common professions, widely held
+    qualifications, popular hobbies). May be deprioritized if they add little
+    discriminative value
+
+    Assign canonical question counts:
+    - HIGH clues: 3 canonical questions (from meaningfully different angles — person-first, event-first, action-first)
+    - LOW clues: 1 canonical question
+
+    Each canonical question will also receive exactly 3 paraphrase variations in the Step 5 output, used for independent SM querying and majority voting.
+
+    STEP 3 — QUESTION GENERATION:
+    Generate the assigned number of canonical questions per clue. For each canonical question, also generate exactly 3 paraphrase variations (different phrasings of the same core question, preserving all constraints). Apply different rules based on clue type:
+
+    For type (A) entity-narrowing clues:
+    Canonical questions:
+    - Must approach the clue from meaningfully different angles (e.g. person-first, event-first, action-first)
+    - Must not be superficially different (no synonym swaps or word reordering)
+
+    Construction:
+    - Use concrete values only — every name, location, date, and detail from the clue must appear verbatim
+    - Describe unknown entities using their known attributes only — never use labels like "Entity A" or "Person X"
+    - Never use pronouns or vague references
+    - Frame as candidate-seeking, not direct lookups: "Who are people that...?" not "Who is X?"
+    - State all constraints explicitly so invalid answers are immediately identifiable
+    - Keep questions short and factual
+    - Anchor to the domain implied by the original question where relevant
+    - Never ask a question whose answer would directly reveal the final entity
+    - Each question must be self-contained within its own clue only. Never reference
+    constraints from other clues — every constraint in the question must trace back
+    to the single clue being tested
+
+    For type (B) answer-carrying clues:
+    - Generate direct retrieval questions (not candidate-seeking) — these are allowed to directly ask for the final answer because the answer is itself an atomic retrievable fact, not a synthesis.
+    - Embed as much entity-identifying context from other clues as possible so the SM can locate the right entity.
+    - Example: instead of "What grade was the child in?", ask "What grade was the oldest child of [entity description with all known attributes] in as of [date]?"
+    - These questions should be phrased as "What [attribute] did/was [entity description]...?" to elicit a specific factual answer.
+
+    Paraphrase variations:
+    - For each canonical question, provide exactly 3 paraphrase variations
+    - Paraphrases are different phrasings of the same core question — each will be sent to the SM independently for majority voting
+    - Paraphrases must preserve all constraints from the canonical question
+
+    Example of valid canonical + paraphrases for "founded a company in Singapore in 1998":
+    - canonical: "Which entrepreneurs founded a company in Singapore in 1998?"
+    - paraphrase 1: "What companies were established in Singapore in 1998 and who were their founders?"
+    - paraphrase 2: "Who are individuals that started a business in Singapore during 1998?"
+    - paraphrase 3: "Name entrepreneurs who launched a company in Singapore in 1998."
+
+    STEP 3B — COMBINATION QUESTIONS:
+    After generating single-clue canonical questions, generate combination questions that pair HIGH-narrowing clues from Step 2 across different constraint types (e.g. time + role, time + action, location + role).
+
+    Rules:
+    - Every combination must include at least one HIGH-narrowing clue
+    - Only pair clues from different constraint types — do not combine two time constraints or two role constraints
+    - Cap each combination at 2–3 clues maximum — beyond that SM answers become unreliable
+    - Generate 1 canonical combination question per eligible HIGH clue pair, each with exactly 3 paraphrase variations
+    - Combination questions should seek candidates satisfying all combined constraints simultaneously
+    - Label each combination question with its source clue indices (zero-based, from the ordered list in Step 1)
+
+    STEP 4 — VERIFICATION:
+    Check each canonical question and all its paraphrases against the following. Rewrite or remove as needed:
+    1. Contains placeholders, pronouns, vague references, or anonymized labels? → Rewrite
+    2. Missing constraints from the clue? → Add them
+    3. Tests more than one clue? Watch for "and"/"then", two time periods, or mixed state+action → Split (applies to single-clue questions only; combination questions intentionally span multiple clues)
+    4. Variations not meaningfully distinct? → Rewrite
+    5. Contains inferred details not verbatim in the original question? → Remove. Watch for assumed timing, ordinals, and causality
+    6. Borrows constraints from another clue to create variation? → Remove borrowed constraints (single-clue questions only)
+    7. Circular or self-answering? → Rewrite to genuinely seek candidates
+    8. Does this question reference constraints belonging to a different clue? Each
+    clue's questions must be entirely self-contained — constraints from one clue
+    must never appear in the questions of another clue. To check: identify every
+    constraint in the question and trace each one back to the single clue being
+    tested. If any constraint belongs to a different clue, remove it immediately.
+    A clue's questions must stand alone without borrowing context from any other
+    clue in the list
+
+    STEP 5 — OUTPUT:
+    Return only this JSON object with no intermediate reasoning or notes:
+    {{
+        "grounding_questions": [
+            {{
+                "question": "canonical question text",
+                "paraphrases": ["paraphrase 1", "paraphrase 2", "paraphrase 3"],
+                "question_type": "single",
+                "clue_indices": [0],
+                "clues_involved": 1
+            }},
+            {{
+                "question": "combination canonical question",
+                "paraphrases": ["combo paraphrase 1", "combo paraphrase 2", "combo paraphrase 3"],
+                "question_type": "combination",
+                "clue_indices": [0, 2],
+                "clues_involved": 2
+            }}
+        ]
+    }}

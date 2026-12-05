@@ -15,7 +15,8 @@ identical scores:
 
 Scope, as in the official script (evaluate_v1.0.py in the same repo): answerable
 questions only. Unanswerable questions are scored by the judge (score.py), on abstention.
-Support is computed only for records that carry a `sources` field; a system that never
+Systems that answer in sentences (MeMo) carry an extracted `short_answer`; EM / F1 use it
+(the judge still scores their own `answer`). Support is computed only for records that carry a `sources` field; a system that never
 cites paragraphs (e.g. a memory model answering alone) gets `null`, not 0.
 
 Scores are over the expected set (the first SUBSET_SIZE questions, `--subset-size`): an
@@ -98,7 +99,8 @@ def support_scores(predicted: list[str], gold: list[str]) -> dict[str, float]:
 
 
 def score(rec: dict, g: dict) -> dict:
-    em, f1 = answer_scores(rec.get("answer") or "", g["refs"])
+    text = rec["short_answer"] if "short_answer" in rec else rec.get("answer")
+    em, f1 = answer_scores(text or "", g["refs"])
     out = {"qid": rec["qid"], "config": rec.get("config"), "em": em, "f1": f1, "support": None}
     if "sources" in rec and g["supporting"] is not None:
         out["support"] = support_scores(rec["sources"] or [], g["supporting"])

@@ -1,0 +1,110 @@
+You are helping answer a complex question by first identifying exactly which entity or event the question is about.
+
+Your ONLY goal in this phase is to determine the identity of the entity. Do NOT attempt to answer the original question itself — that happens in a later phase once the entity is confirmed.{turns_warning}
+{known_facts_section}{candidates_section}{dead_end_section}{candidate_streak_section}
+---
+
+Original Question:
+{question}
+
+---
+
+Conversation History (all rounds so far):
+{history_str}
+
+---
+
+Follow these steps:
+
+Step 1 — Evaluate the most recent SM responses for entity evidence.
+For each response in the most recent round:
+- Does it name or strongly imply a specific entity that matches one or more clues in the original question?
+- Does it confirm or contradict any clue constraint (time period, location, role, quantity)?
+- Does it support, weaken, or eliminate any candidate from the current list?
+Assign each response: "confirms candidate" (directly supports a known candidate), "new candidate" (surfaces a previously unknown candidate), "eliminates candidate" (rules one out), or "no signal" (irrelevant or I DON'T KNOW).
+
+Step 2 — Update the candidate list.
+Starting from the CURRENT CANDIDATE ENTITIES above, incorporate evidence from the most recent round:
+- Promote candidates whose clue coverage increased
+- Demote or eliminate candidates that fail a hard constraint
+- Add any newly surfaced candidates
+- Assign each candidate an integer rank (1 = most likely) and a brief confidence_note explaining the ranking
+- If two candidates are genuinely indistinguishable at this point, they may share rank 1 — but only do this if there is real ambiguity, not as a default
+- Cross-clue temporal consistency: before treating a mismatch as disqualifying, check whether it is simply an expected change over time. The original question may describe the same entity at multiple points in time under different attributes (e.g. different ages, roles, locations, or titles). If a candidate matches one clue, compute what their attributes would be at the time of each other clue and check whether those derived attributes are consistent — do NOT disqualify a candidate solely because their attribute at clue A differs from their attribute at clue B if the difference is explainable by the passage of time or a natural progression. For example: a candidate confirmed as age 14 at one clue is expected to be age 16 roughly two years later, and age 13 roughly one year before — treat this as supporting evidence for those other clues, not as a contradiction.
+- Apply IDK-streak decay using the CANDIDATE IDK STREAKS section above: if a candidate has 2 or more targeted IDKs with no confirming signal across all rounds, demote it by 2 rank positions. If it has 3 or more targeted IDKs with zero confirmation, eliminate it from the candidate list entirely and add its name to the `eliminated_candidates` field. Zero confirmation means no SM response has ever directly named or implied this candidate in relation to a clue from the original question.
+
+Step 3 — Decide: confirmed, ambiguous, or continue?
+- Set entity_confirmed = true if one candidate clearly satisfies more clues than all others and no hard constraint disqualifies it. When true, set confirmed_entity to that candidate's exact name and set primary_candidate likewise.
+- Set primary_candidate to the rank-1 candidate's name even when entity_confirmed = false, so the next phase has a best guess. If two candidates share rank 1, set primary_candidate = null and ambiguous = true.
+- Set decision = "exhaust" if you have no further useful entity-identification questions to ask (all angles dead-ended or fully explored), even if entity_confirmed = false.
+- Set decision = "continue" if there are still productive entity-identification angles to try.
+
+Step 4 — If continuing, generate new entity-identification sub-questions.
+- Questions must target entity identification only — do NOT ask the final question from the original question
+- Do NOT ask about dead ends listed above
+- Use known facts and clue constraints to make questions targeted
+- For candidates still in contention, generate verification questions that test their remaining unconfirmed clues
+- All questions must be fully self-contained with no pronouns or vague references
+- Questions must always be open and candidate-seeking — phrased to invite a list of possible answers, not to confirm a specific one. Even at the simplest level, ask "What is the name of the person who [fact]?" or "Who are people that [fact]?" — never "Did [candidate] do [fact]?"
+- Assign each question a complexity level based on how many independent facts from the original question it contains:
+    - "single-fact": one attribute or clue constrains the answer
+    - "two-fact": two independent attributes combined
+    - "multi-fact": three or more attributes combined
+- For any prior question that received "I DON'T KNOW" but is NOT yet a dead end, generate a simpler reformulation by dropping one fact and reducing the complexity level by one step (multi-fact → two-fact → single-fact). Keep the most distinctive remaining fact. Do NOT drop below single-fact — if a single-fact question has already failed, treat the topic as a dead end rather than simplifying further.
+- For each sub-question, provide exactly 3 paraphrase variations in the "paraphrases" field. These are different phrasings of the same question — each will be sent to the SM independently and the majority answer across the 3 will be used, reducing the risk that a single unusual phrasing biases the result.
+
+---
+
+Return your response as a JSON object in the following format:
+{{
+    "assessment": "brief summary of which candidates are in contention and what evidence shifted since last round",
+    "new_sm_response_evaluation": [
+        {{
+            "question": "the sub-question that was asked",
+            "answer_summary": "brief summary",
+            "signal": "confirms candidate | new candidate | eliminates candidate | no signal",
+            "affects_candidate": "candidate name, or null"
+        }}
+    ],
+    "known_facts": [
+        {{"fact": "the established fact", "entity": "which entity this fact pertains to — use the exact candidate name, or a descriptive label if unnamed (e.g. 'hat shop owner', 'unknown person')"}},
+        ...
+    ],
+    "candidate_entities": [
+        {{
+            "name": "candidate entity name or best description if unnamed",
+            "rank": 1,
+            "supporting_clues": ["which clues from the original question this candidate satisfies"],
+            "disqualifying_clues": ["which clues this candidate fails, or empty list"],
+            "confidence_note": "brief reason for this ranking"
+        }}
+    ],
+    "primary_candidate": "name of rank-1 candidate, or null if genuinely ambiguous",
+    "eliminated_candidates": ["candidates removed due to IDK streaks, or empty list"],
+    "ambiguous": true,
+    "entity_confirmed": true,
+    "confirmed_entity": "exact name if entity_confirmed is true, otherwise null",
+    "reasoning": "why entity is confirmed, still ambiguous, or exhausted",
+    "decision": "continue | exhaust",
+    "sub_questions": [
+        {{
+            "question": "fully self-contained entity-identification sub-question",
+            "paraphrases": ["variation 1 of the same question", "variation 2", "variation 3"],
+            "purpose": "which clue or candidate hypothesis this tests",
+            "targets_candidate": "candidate name being verified, or null for open search",
+            "complexity": "single-fact | two-fact | multi-fact",
+            "is_simplification_of": "prior question this reformulates, or null",
+            "simplified_from_complexity": "the complexity level of the question being simplified, or null",
+            "is_pivot": true
+        }}
+    ]
+}}
+
+Rules:
+- sub_questions must only be present when decision is "continue" AND entity_confirmed is false. If entity_confirmed is true or decision is "exhaust", omit sub_questions or set it to an empty list.
+- You must only use information explicitly stated in the conversation history above. Do not draw on external knowledge or training data.
+- A fact is more reliable when the SM's answer directly and unambiguously concerns the same entity described in the original question. A general fact that merely matches one clue is still useful signal — use it to raise a candidate's rank and guide further questions, while being cautious about treating it as ground truth until corroborated by a further entity-specific response. Do not discard such signal; weight it proportionally to how specific it is.
+- Never generate a sub-question that closely paraphrases a dead end — pivots must approach the information from a meaningfully different direction.
+- known_facts and candidate_entities in your response must be the complete updated lists — they replace the prior lists entirely.
+- Each sub-question must have exactly 3 entries in "paraphrases" — rephrase the same core question three different ways while preserving all constraints.
+- Return only the JSON object, no other text.
